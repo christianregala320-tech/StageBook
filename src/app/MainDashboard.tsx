@@ -13,12 +13,20 @@ import { collection, onSnapshot } from "firebase/firestore";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 
 import { auth, db } from "@/lib/firebase";
+import { searchOnlineSongs, songKey, type OnlineSong } from "@/lib/lyrics";
 
 type Song = {
   id: string;
   title: string;
   artist: string;
   lyrics: string;
+};
+
+// The result of the last online search, and the text it was for.
+type OnlineSearch = {
+  text: string;
+  songs: OnlineSong[];
+  failed: boolean;
 };
 
 export default function MainDashboard() {
@@ -30,6 +38,41 @@ export default function MainDashboard() {
   const [loading, setLoading] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [online, setOnline] = useState<OnlineSearch>({
+    text: "",
+    songs: [],
+    failed: false,
+  });
+
+  const searchText = search.trim().toLowerCase();
+  const canSearchOnline = searchText.length >= 3;
+
+  // Search online half a second after the user stops typing.
+  useEffect(() => {
+    if (!canSearchOnline) return;
+
+    const controller = new AbortController();
+
+    const timer = setTimeout(async () => {
+      try {
+        const found = await searchOnlineSongs(searchText, controller.signal);
+
+        if (!controller.signal.aborted) {
+          setOnline({ text: searchText, songs: found, failed: false });
+        }
+      } catch {
+        // A cancelled search is not an error: the user typed something new.
+        if (!controller.signal.aborted) {
+          setOnline({ text: searchText, songs: [], failed: true });
+        }
+      }
+    }, 500);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchText, canSearchOnline]);
 
   useEffect(() => {
     let stopSongs: (() => void) | undefined;
@@ -106,11 +149,16 @@ export default function MainDashboard() {
     }
   }
 
-  const searchText = search.trim().toLowerCase();
-
   const filteredSongs = songs.filter((song) =>
     `${song.title} ${song.artist}`.toLowerCase().includes(searchText)
   );
+
+  // Only show online songs that the user doesn't have yet.
+  const mySongKeys = songs.map(songKey);
+  const onlineSongs = online.songs.filter(
+    (song) => !mySongKeys.includes(songKey(song))
+  );
+  const searchingOnline = online.text !== searchText;
 
   return (
     <View className="flex-1 bg-white">
@@ -152,7 +200,7 @@ export default function MainDashboard() {
         {/* Search */}
         <View className="mt-4 flex-row items-center rounded-lg border border-gray-300 px-3">
           <TextInput
-            placeholder="Search your songs"
+            placeholder="Search by title or artist"
             placeholderTextColor="#64748b"
             value={search}
             onChangeText={setSearch}
@@ -184,7 +232,7 @@ export default function MainDashboard() {
           ) : errorMessage ? null : filteredSongs.length === 0 ? (
             <Text className="mt-4 font-poppins text-slate-500">
               {searchText
-                ? "No matching songs."
+                ? "No matching songs in My Songs."
                 : "No songs yet. Add your first song!"}
             </Text>
           ) : (
@@ -219,6 +267,62 @@ export default function MainDashboard() {
             ))
           )}
         </View>
+
+        {/* Songs found online */}
+        {canSearchOnline && !loading ? (
+          <View className="mt-5">
+            <Text className="mb-3 font-poppins-bold text-xl text-black">
+              Online results
+            </Text>
+
+            {searchingOnline ? (
+              <ActivityIndicator color="#138879" />
+            ) : online.failed ? (
+              <Text
+                accessibilityRole="alert"
+                className="font-poppins text-sm text-red-600"
+              >
+                Could not search online. Check your internet connection and try
+                again.
+              </Text>
+            ) : onlineSongs.length === 0 ? (
+              <Text className="font-poppins text-slate-500">
+                No new songs found online. You can add it yourself with + Add
+                Song.
+              </Text>
+            ) : (
+              onlineSongs.map((song) => (
+                <Pressable
+                  key={song.id}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/OnlineSong",
+                      params: { id: song.id },
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${song.title} from online results`}
+                  className="mb-3 rounded-lg border border-gray-300 p-4"
+                >
+                  <Text className="font-poppins-bold text-lg text-black">
+                    {song.title}
+                  </Text>
+
+                  <Text className="mt-1 font-poppins-light text-slate-600">
+                    By {song.artist || "Unknown artist"}
+                  </Text>
+
+                  <Text
+                    numberOfLines={3}
+                    className="mt-3 font-poppins text-sm text-slate-700"
+                  >
+                    {song.lyrics}
+                  </Text>
+                </Pressable>
+              ))
+            )}
+          </View>
+        ) : null}
       </ScrollView>
 
       {/* Fixed bottom button */}
